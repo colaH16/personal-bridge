@@ -181,6 +181,37 @@ def test_search_readonly_peek(env):
     assert fetch[1] == "3" and "BODY.PEEK" in fetch[2]
 
 
+@pytest.mark.parametrize("text_hits", [b"", b"1 3"])
+def test_daum_merges_subject_hits_before_limit(env, monkeypatch, text_hits):
+    original = FakeIMAP.uid
+    seen = []
+
+    def record(imap, command, *args):
+        if command == "SEARCH":
+            seen.append((args, imap.literal))
+            imap.literal = None
+            return "OK", [text_hits if args[-1] == "TEXT" else b"3 5"]
+        return original(imap, command, *args)
+
+    monkeypatch.setattr(FakeIMAP, "uid", record)
+    env.uid = {"FETCH": ("OK", [])}
+    client = MailClient(dict(CFG, imap_host="imap.daum.net"))
+    client.search("INBOX", "확인", unread=True, limit=2)
+    assert seen == [
+        (("CHARSET", "UTF-8", "UNSEEN", key), "확인".encode())
+        for key in ("TEXT", "SUBJECT")
+    ]
+    assert cmds(env, "SELECT") == [("SELECT", '"INBOX"', True)]
+    [fetch] = cmds(env, "FETCH")
+    assert fetch[1] == "5,3" and "BODY.PEEK" in fetch[2]
+
+
+def test_daum_listing_uses_one_search(env):
+    env.uid = {"SEARCH": ("OK", [b""])}
+    assert MailClient(dict(CFG, imap_host="imap.daum.net")).search("INBOX") == []
+    assert cmds(env, "SEARCH") == [("SEARCH", "ALL")]
+
+
 def test_get_and_validity(env):
     raw = b"From: A <a@x.org>\r\nTo: b@x.org\r\nCc: c@x.org\r\nBcc: d@x.org\r\nSubject: S\r\n\r\nbody\r\n"
     env.uid = {"FETCH": ("OK", [(b"1 (UID 3 FLAGS () BODY[]<0> {99}", raw), b")"])}

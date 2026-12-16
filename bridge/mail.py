@@ -345,16 +345,25 @@ class MailClient:
         limit, query = max(1, min(limit, MAX_LIMIT)), query.strip()
         with self._imap() as imap:
             validity = self._select(imap, quoted)
-            args = ["UNSEEN"] if unread else []
-            if query:
-                imap.literal = query.encode("utf-8")
-                args = ["CHARSET", "UTF-8", *args, "TEXT"]
-            typ, data = imap.uid("SEARCH", *(args or ["ALL"]))
-            if typ != "OK":
-                raise BridgeError(502, "imap_error")
-            uids = sorted({int(x) for x in b" ".join(d for d in data if d).split()})[
-                -limit:
-            ][::-1]
+            # Daum can omit subject matches from TEXT. Search both fields on
+            # the same read-only mailbox, then deduplicate before applying limit.
+            fields = ["TEXT"]
+            if query and self._c["imap_host"].lower().rstrip(".") in (
+                "imap.daum.net",
+                "imap.hanmail.net",
+            ):
+                fields.append("SUBJECT")
+            hits = set()
+            for field in fields:
+                args = ["UNSEEN"] if unread else []
+                if query:
+                    imap.literal = query.encode("utf-8")
+                    args = ["CHARSET", "UTF-8", *args, field]
+                typ, data = imap.uid("SEARCH", *(args or ["ALL"]))
+                if typ != "OK":
+                    raise BridgeError(502, "imap_error")
+                hits.update(int(x) for d in data if d for x in d.split())
+            uids = sorted(hits, reverse=True)[:limit]
             if not uids:
                 return []
             typ, data = imap.uid(
