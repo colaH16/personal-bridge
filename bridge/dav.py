@@ -297,8 +297,20 @@ class DavClient:
             href = self._norm(r.findtext(D + "href") or "", final)
             if (st := r.findtext(D + "status")) is not None:
                 code = _status(st)
-                if allow_507 and code == 507 and href.rstrip("/") == url.rstrip("/"):
-                    continue  # server-side result truncation (RFC 6352 8.6.1)
+                if allow_507 and code == 507:
+                    if href.rstrip("/") == url.rstrip("/"):
+                        continue  # Collection-level search limit.
+                    # iCloud can report the limit on a synthetic child href.
+                    # Do not hide unrelated resource or collection failures.
+                    if (
+                        href.startswith(url.rstrip("/") + "/")
+                        and len(r.findall(D + "href")) == 1
+                        and len(r.findall(D + "status")) == 1
+                        and r.find(D + "propstat") is None
+                        and r.find(f"{D}error/{D}number-of-matches-within-limits")
+                        is not None
+                    ):
+                        continue
                 if not 200 <= code < 300:
                     raise BridgeError(502, "partial_response")
             props: dict[str, Any] = {}

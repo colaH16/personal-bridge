@@ -130,7 +130,9 @@ def create_app(service, auth, admin=None, *, key_resolver=None):
             result = await call_next(req)
         except Exception:
             result = JSONResponse({"error": "internal_error"}, 500)
-        result.headers["Cache-Control"] = "no-store"
+        # Keep the approval desk's no-transform directive through the outer layer.
+        if not path.startswith("/approvals") or "Cache-Control" not in result.headers:
+            result.headers["Cache-Control"] = "no-store"
         return result
 
     @app.exception_handler(BridgeError)

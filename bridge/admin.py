@@ -195,7 +195,15 @@ def _preview(preview: Any) -> list[tuple[str, str]]:
     if not isinstance(preview, dict):
         return []
     out = []
+    recipients = {"to": "받는 사람", "cc": "참조", "bcc": "숨은참조"}
     for key, value in list(preview.items())[:MAX_FIELDS]:
+        if (
+            key in recipients
+            and isinstance(value, list)
+            and all(isinstance(addr, str) for addr in value)
+        ):
+            out.append((recipients[key], "\n".join(value) or "없음"))
+            continue
         text = (
             value
             if isinstance(value, str)
@@ -246,7 +254,7 @@ def _secure(resp: Response, nonce: str | None = None) -> Response:
         {
             "Content-Security-Policy": f"default-src 'none'; style-src {style}; form-action 'self'; "
             "frame-ancestors 'none'; base-uri 'none'",
-            "Cache-Control": "no-store, max-age=0",
+            "Cache-Control": "no-store, no-transform, max-age=0",
             "Pragma": "no-cache",
             "X-Content-Type-Options": "nosniff",
             "X-Frame-Options": "DENY",

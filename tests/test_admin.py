@@ -5,10 +5,10 @@ import uuid
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from bridge.admin import admin_router
+from bridge.app import create_app
 from bridge.errors import BridgeError
 
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -39,7 +39,12 @@ class FakeService:
                 "id": PID,
                 "state": "pending",
                 "fingerprint": "fp1",
-                "preview": {"to": "a@b.c", "body": "<script>alert(1)</script>"},
+                "preview": {
+                    "to": ["a@example.com", "b@example.com"],
+                    "cc": ["c@example.com"],
+                    "bcc": ["d@example.com"],
+                    "body": "<script>alert(1)</script>",
+                },
             },
             {
                 **base,
@@ -77,11 +82,8 @@ def auth(t=None):
 @pytest.fixture
 def env():
     svc = FakeService()
-    app = FastAPI()
-    app.include_router(
-        admin_router(SETTINGS, svc, key_resolver=lambda t: KEY.public_key())
-    )
-    return TestClient(app, follow_redirects=False), svc
+    app = create_app(svc, None, SETTINGS, key_resolver=lambda t: KEY.public_key())
+    return TestClient(app, base_url=ADMIN, follow_redirects=False), svc
 
 
 def csrf(client):
@@ -103,6 +105,10 @@ def test_get_renders_escaped_and_secure(env):
     assert "&lt;script&gt;" in r.text and "<script" not in r.text
     assert "default-src 'none'" in r.headers["content-security-policy"]
     assert "no-store" in r.headers["cache-control"]
+    assert "no-transform" in r.headers["cache-control"]
+    assert "<dt>받는 사람</dt><dd>a@example.com\nb@example.com</dd>" in r.text
+    assert "<dt>참조</dt><dd>c@example.com</dd>" in r.text
+    assert "<dt>숨은참조</dt><dd>d@example.com</dd>" in r.text
     assert r.headers["referrer-policy"] == "same-origin"
     assert 'lang="ko"' in r.text and "재전송하지 않습니다" in r.text
 

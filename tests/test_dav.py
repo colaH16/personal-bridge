@@ -270,6 +270,32 @@ def test_search_escapes_bounds_and_empty():
     assert [x["etag"] for x in res] == ['"0"', '"1"'] and res[0]["data"] == b"FN:x"
 
 
+@pytest.mark.parametrize(
+    "href, marker, accepted",
+    [
+        (CCOLL + "search/limit", "d:number-of-matches-within-limits", True),
+        (CCOLL + "card.vcf", "d:quota-not-exceeded", False),
+        (CCOLL + "search/limit", "r:number-of-matches-within-limits", False),
+        (CCOLL.rstrip("/") + "-other/x", "d:number-of-matches-within-limits", False),
+    ],
+)
+def test_carddav_limit_marker(href, marker, accepted):
+    doc = ms(
+        r(
+            CCOLL + "card.vcf",
+            '<d:getetag>"1"</d:getetag><r:address-data>FN:x</r:address-data>',
+        ),
+        f"<d:response><d:href>{href}</d:href><d:status>HTTP/1.1 507 Insufficient Storage</d:status>"
+        f"<d:error><{marker}/></d:error></d:response>",
+    )
+    c, _ = make(lambda req: httpx.Response(207, content=doc), "contacts")
+    if accepted:
+        assert [x["data"] for x in c.search(CCOLL, "x", 1)] == [b"FN:x"]
+    else:
+        with pytest.raises(BridgeError, match="partial_response"):
+            c.search(CCOLL, "x", 1)
+
+
 def test_put_race_does_not_grant_newer_etag():
     def h(req):
         if req.method == "PUT":
