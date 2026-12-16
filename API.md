@@ -23,7 +23,7 @@ Use HTTPS. Each app sends `Authorization: Bearer <token>` on every request. Keep
 | POST /mail/accounts/{account}/messages/{id}/forward | mail_forward | mail:read and mail:send |
 | GET /requests/{request_id} | request_status | same client and permissions |
 
-Use JSON for request bodies. For tools, pass the path parameters as named arguments. `default` selects the configured calendar or address book for a write (omit the corresponding tool argument). Never substitute another resource if a target fails.
+Use JSON for request bodies. For tools, pass the path parameters as named arguments. For event creation, explicitly select a calendar ID returned by `calendar_list_calendars`. If no destination was selected, ask the caller. Missing, blank and `default` targets return `calendar_id_required` (REST 400 or MCP tool error) before creation, including previews. Contacts still accept `default` for the address book (or omit the tool argument). Never substitute another resource if a target fails.
 
 ## Safe workflow
 
@@ -36,7 +36,7 @@ Use JSON for request bodies. For tools, pass the path parameters as named argume
 
 Use RFC3339 offsets for `from` and `to`, up to 62 days. Separate optional calendar IDs with commas in REST or use an array in MCP. A stale result includes `stale: true` and its original fetch timestamp.
 
-Example body for POST /calendars/default/events with an idempotency key:
+Example body for POST /calendars/{calendar_id}/events with an idempotency key:
 
 ```json
 {"title":"Lunch","start":"2027-01-10T12:00:00+09:00","end":"2027-01-10T13:00:00+09:00","timezone":"Asia/Seoul","reminders":[10],"dry_run":true}

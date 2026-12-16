@@ -148,7 +148,8 @@ def test_http_calendar(env):
     assert c.get("/healthz").json() == {"ok": True}
     assert c.get("/v1/events").status_code == 404
     assert c.get("/api/v1/events").status_code == 401
-    url = "/api/v1/calendars/default/events"
+    calendar = c.get("/api/v1/calendars", headers=h).json()["calendars"][1]["id"]
+    url = f"/api/v1/calendars/{calendar}/events"
     event = {
         "title": "test",
         "start": "2026-12-01",
@@ -164,9 +165,15 @@ def test_http_calendar(env):
     result = c.post(url, headers={**h, "Idempotency-Key": "event1"}, json=event)
     assert result.status_code == 200, result.text
     event_id = result.json()["id"]
-    m = rpc(c, h, "calendar_create_event", dict(event, idempotency_key="event1"))
+    m = rpc(
+        c,
+        h,
+        "calendar_create_event",
+        dict(event, calendar_id=calendar, idempotency_key="event1"),
+    )
     assert m.json()["result"]["structuredContent"]["id"] == event_id
     row = get().json()["events"][0]
+    assert row["calendar_id"] == calendar
     assert row["id"] == event_id and row["all_day"] and not row["recurring"]
     assert dav.writes == 1
     old = {**h, "If-Match": row["etag"]}
@@ -296,3 +303,77 @@ def test_retention_and_reconcile(env):
     with pytest.raises(BridgeError):
         store.transition(a, "hash", "confirmed_failed")
     assert store.status("test", c)["state"] == "expired"
+
+
+def test_calendar_target_required_even_with_default(env, monkeypatch):
+    import json
+
+    svc, c, p, (h, ro), dav, *_ = env
+    assert svc.providers.defaults["calendar"]
+    tools = {t["name"]: t for t in svc.tools(p)}
+    assert "calendar_id" in tools["calendar_create_event"]["inputSchema"]["required"]
+    assert "addressbook_id" not in tools["contacts_create"]["inputSchema"]["required"]
+    fields = {
+        "title": "Test",
+        "start": "2027-01-01",
+        "end": "2027-01-02",
+        "all_day": True,
+    }
+    key = {"Idempotency-Key": "no-fallback"}
+    assert c.post("/api/v1/events", json=fields).status_code == 401
+    assert (
+        c.post("/api/v1/calendars/events", headers=ro, json=fields).status_code == 403
+    )
+    with monkeypatch.context() as patch:
+
+        def forbidden(*args, **kwargs):
+            pytest.fail("An invalid target reached the DB or DAV provider")
+
+        patch.setattr(svc.store, "lookup", forbidden)
+        patch.setattr(svc.store, "reserve", forbidden)
+        patch.setattr(dav, "discover", forbidden)
+        for path in [
+            "events",
+            "calendars/events",
+            "calendars/events/",
+            "calendars//events",
+            "calendars/%20/events",
+            "calendars/default/events",
+            "calendars/DEFAULT/events",
+        ]:
+            r = c.post("/api/v1/" + path, headers={**h, **key}, json=fields)
+            assert r.status_code == 400
+            assert r.json() == {
+                "error": "calendar_id_required",
+                "message": "캘린더를 지정해 주세요.",
+            }
+        for target in [
+            {},
+            {"calendar_id": None},
+            {"calendar_id": []},
+            {"calendar_id": 23},
+            {"calendar_id": "default"},
+            {"calendar_id": " Default "},
+            {"calendar_id": ""},
+            {"calendar_id": "\u00a0\t\n\u200b"},
+            {"dry_run": True},
+        ]:
+            args = {**fields, "idempotency_key": "no-fallback", **target}
+            result = rpc(c, h, "calendar_create_event", args).json()["result"]
+            assert result["isError"] is True
+            assert json.loads(result["content"][0]["text"]) == {
+                "status": 400,
+                "code": "calendar_id_required",
+                "message": "캘린더를 지정해 주세요.",
+            }
+    assert dav.writes == 0
+    selected = c.get("/api/v1/calendars", headers=h).json()["calendars"][1]["id"]
+    args = {**fields, "idempotency_key": "no-fallback", "calendar_id": selected}
+    result = rpc(c, h, "calendar_create_event", args).json()["result"]
+    assert result["structuredContent"]["calendar_id"] == selected and dav.writes == 1
+    r = c.post(
+        "/api/v1/contacts/addressbooks/default/contacts",
+        headers={**h, **key},
+        json={"name": "Example"},
+    )
+    assert r.json()["addressbook_id"] == svc.providers.defaults["contacts"]

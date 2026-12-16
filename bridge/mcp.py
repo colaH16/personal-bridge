@@ -16,7 +16,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from bridge.errors import BridgeError
+from bridge.errors import BridgeError, ERROR_MESSAGES
 from bridge.contracts import OPS
 
 log = logging.getLogger(__name__)
@@ -82,7 +82,10 @@ def _http_error(exc: BridgeError) -> JSONResponse:
 
 
 def _tool_error(status: int, code: str) -> dict:
-    text = json.dumps({"status": status, "code": code})
+    data = {"status": status, "code": code}
+    if code in ERROR_MESSAGES:
+        data["message"] = ERROR_MESSAGES[code]
+    text = json.dumps(data, ensure_ascii=False)
     return {"content": [{"type": "text", "text": text}], "isError": True}
 
 

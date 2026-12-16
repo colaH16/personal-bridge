@@ -6,7 +6,7 @@ import threading
 import time
 from uuid import UUID
 from pydantic import ValidationError
-from .contracts import OPS, tools
+from .contracts import OPS, tools, require_creation_calendar
 from .security import canonical
 from .store import view
 from .errors import BridgeError
@@ -86,6 +86,10 @@ class Bridge:
         if op is None:
             raise BridgeError(404, "unknown_operation")
         p.require(*op.scopes)
+        if name == "calendar_create_event":
+            require_creation_calendar(
+                arguments.get("calendar_id") if isinstance(arguments, dict) else None
+            )
         try:
             args = op.model.model_validate(arguments).model_dump(exclude_unset=True)
         except (ValidationError, ValueError):

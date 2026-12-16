@@ -15,9 +15,9 @@ from starlette.concurrency import run_in_threadpool
 import httpx
 
 from .admin import admin_router
-from .contracts import OPS
+from .contracts import OPS, require_creation_calendar
 from .dav import DavClient
-from .errors import BridgeError
+from .errors import BridgeError, ERROR_MESSAGES
 from .mail import MailClient
 from .mcp import mcp_router
 from .providers import Providers
@@ -30,6 +30,8 @@ def rest_endpoint(op, service, auth, filters=False):
     async def dispatch(request: Request):
         principal = auth(request)
         principal.require(*op.scopes)
+        if op.name == "calendar_create_event":
+            require_creation_calendar(request.path_params.get("calendar_id"))
         if request.method == "GET":
             args = dict(request.query_params)
             if "calendars" in args:
@@ -134,6 +136,8 @@ def create_app(service, auth, admin=None, *, key_resolver=None):
     @app.exception_handler(BridgeError)
     async def error(req, exc):
         body = {"error": exc.code}
+        if exc.code in ERROR_MESSAGES:
+            body["message"] = ERROR_MESSAGES[exc.code]
         headers = {"WWW-Authenticate": "Bearer"} if exc.status == 401 else {}
         if exc.code == "unknown_account":
             body["accounts"] = getattr(exc, "accounts", [])
@@ -156,6 +160,19 @@ def create_app(service, auth, admin=None, *, key_resolver=None):
         rest_endpoint(OPS["mail_search"], service, auth, True),
         methods=["GET"],
     )
+    # These POST-only error paths never infer a target from the body or config.
+    for path in (
+        "/api/v1/events",
+        "/api/v1/calendars/events",
+        "/api/v1/calendars//events",
+    ):
+        for suffix in ("", "/"):
+            app.add_api_route(
+                path + suffix,
+                rest_endpoint(OPS["calendar_create_event"], service, auth),
+                methods=["POST"],
+                include_in_schema=False,
+            )
     app.include_router(mcp_router(service, auth))
     if admin:
         app.include_router(admin_router(admin, service, key_resolver=key_resolver))

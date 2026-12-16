@@ -1,8 +1,22 @@
 """Single input contract for generated REST routes and MCP tools."""
 
 from dataclasses import dataclass
+from unicodedata import category, normalize
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, create_model
+
+from .errors import BridgeError, CALENDAR_REQUIRED
+
+
+def require_creation_calendar(value: object) -> None:
+    """Reject absent IDs and the reserved default marker before any side effects."""
+    if isinstance(value, str):
+        visible = "".join(
+            c for c in normalize("NFKC", value) if category(c) != "Cf"
+        ).strip()
+        if visible and visible.casefold() != "default":
+            return
+    raise BridgeError(400, CALENDAR_REQUIRED)
 
 
 class Strict(BaseModel):
@@ -89,9 +103,9 @@ define(
     "POST",
     "/calendars/{calendar_id}/events",
     "calendar:write",
-    "Create an event, optionally using the configured default.",
-    {**event, **key},
-    {**cal, **event_options, **dry},
+    "Create an event. Ask for a specific calendar and pass its ID from calendar_list_calendars. No default.",
+    {**event, **key, **cal},
+    {**event_options, **dry},
 )
 define(
     "calendar_update_event",

@@ -40,7 +40,7 @@ DB 변수가 없으면 PostgreSQL 통합 테스트가 생략됩니다. GitHub Ac
 
 각 클라이언트 토큰과 `secret`은 서로 독립적인 32바이트 이상 난수로 생성해 URL-safe Base64로 인코딩합니다. 각 앱에 고유한 클라이언트 이름을 사용하세요. 이 이름은 멱등성의 경계입니다. 서버의 `secret`은 불투명 ID와 멱등 지문을 결정하므로 토큰과 별도로 관리합니다. 키를 교체하면 기존 ID와 지문에 접근할 수 없습니다. 설정 변경이나 토큰 폐기는 프로세스 재시작으로 반영합니다.
 
-리소스 허용 목록은 생략하면 기본 거부합니다. `["*"]`는 해당 종류의 모든 대상을 허용합니다. 초기 설정 시 제한된 읽기 토큰으로 목록을 확인하고 실제 ID를 `calendar`, `contacts`에 지정하세요. `defaults.calendar`와 `defaults.contacts`도 표시 이름 대신 이 ID를 사용합니다. 메일 계정은 소문자 닉네임으로 추가합니다. `sent_mailbox`에는 IMAP의 실제 보낸편지함 이름을 설정합니다. 제공자의 자동 저장을 확인한 후 필요한 계정만 `save_sent`를 켜세요.
+리소스 허용 목록은 생략하면 기본 거부합니다. `["*"]`는 해당 종류의 모든 대상을 허용합니다. 초기 설정 시 제한된 읽기 토큰으로 목록을 확인하고 실제 ID를 `calendar`, `contacts`에 지정하세요. 일정 생성에는 실제 캘린더 ID가 필수이며 생략하거나 `default`로 지정하면 `calendar_id_required`로 거부합니다. 기본 주소록은 `defaults.contacts`에 주소록 ID를 지정합니다. 메일 계정은 소문자 닉네임으로 추가합니다. `sent_mailbox`에는 IMAP의 실제 보낸편지함 이름을 설정합니다. 제공자의 자동 저장을 확인한 후 필요한 계정만 `save_sent`를 켜세요.
 
 ```sh
 # Run once using a migration role, then switch to restricted credentials.
