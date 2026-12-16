@@ -267,6 +267,7 @@ def test_search_escapes_bounds_and_empty():
     c, seen = make(h, "contacts")
     assert c.search(CCOLL, "  ") == [] and not seen
     res = c.search(CCOLL, "<a&b>", limit=2)
+    assert res.truncated
     assert [x["etag"] for x in res] == ['"0"', '"1"'] and res[0]["data"] == b"FN:x"
 
 
@@ -290,7 +291,9 @@ def test_carddav_limit_marker(href, marker, accepted):
     )
     c, _ = make(lambda req: httpx.Response(207, content=doc), "contacts")
     if accepted:
-        assert [x["data"] for x in c.search(CCOLL, "x", 1)] == [b"FN:x"]
+        page = c.search(CCOLL, "x", 1)
+        assert page.truncated
+        assert [x["data"] for x in page] == [b"FN:x"]
     else:
         with pytest.raises(BridgeError, match="partial_response"):
             c.search(CCOLL, "x", 1)
@@ -305,3 +308,32 @@ def test_put_race_does_not_grant_newer_etag():
     c, _ = make(h)
     with pytest.raises(BridgeError, match="write_requires_reconciliation"):
         c.put(COLL, "n.ics", b"own")
+
+
+def test_name_query_uses_partial_fn_and_n_but_preserves_other_terms():
+    from defusedxml import ElementTree
+
+    c, seen = make(lambda req: httpx.Response(207, content=ms()), "contacts")
+    for query in ("박하늘", "박 하늘"):
+        page = c.search(CCOLL, query, 500)
+        assert not page and not page.truncated
+        doc = ElementTree.fromstring(seen[-1].content)
+        filters = {
+            el.get("name"): el[0].text for el in doc.findall(".//{*}prop-filter")
+        }
+        assert filters["FN"] == filters["N"] == "늘"
+        assert filters["ORG"] == filters["EMAIL"] == filters["TEL"] == query
+        assert doc.find(".//{*}nresults").text == "500"
+    with pytest.raises(BridgeError):
+        c.search(CCOLL, "박", 501)
+
+
+@pytest.mark.parametrize("term,anchor", [("12 34", "4"), ("A @ B", "@")])
+def test_nonletter_display_name_anchor(term, anchor):
+    from defusedxml import ElementTree
+
+    c, seen = make(lambda req: httpx.Response(207, content=ms()), "contacts")
+    c.search(CCOLL, term)
+    doc = ElementTree.fromstring(seen[0].content)
+    filters = {el.get("name"): el[0].text for el in doc.findall(".//{*}prop-filter")}
+    assert filters["FN"] == filters["N"] == anchor

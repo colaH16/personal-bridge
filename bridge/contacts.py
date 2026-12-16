@@ -8,10 +8,38 @@ re-serialized, as CRLF lines folded at 75 octets without splitting UTF-8 sequenc
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import date
 
 from bridge.errors import BridgeError
+
+CANDIDATE_LIMIT = 500
+
+
+def search_text(value: str) -> str:
+    # Remove formatting spaces without changing how the stored contact is displayed.
+    value = value.replace("\u200b", "").replace("\ufeff", "")
+    return unicodedata.normalize("NFC", " ".join(value.split()))
+
+
+def matches(card: dict, query: str) -> bool:
+    term = search_text(query).casefold()
+    compact = term.replace(" ", "")
+    names = (
+        card["name"],
+        card["family_name"] + card["given_name"],
+        card["given_name"] + card["family_name"],
+    )
+    if any(compact in search_text(n).replace(" ", "").casefold() for n in names):
+        return True
+    others = [
+        card["organization"],
+        *(v["number"] for v in card["phones"]),
+        *(v["address"] for v in card["emails"]),
+    ]
+    return any(term in search_text(v).casefold() for v in others)
+
 
 MAX_BYTES = 1 << 20
 MAX_PROPS = 5000

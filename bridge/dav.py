@@ -13,6 +13,7 @@ from defusedxml import ElementTree as ET
 from defusedxml.common import DefusedXmlException
 
 from bridge.errors import BridgeError
+from bridge.contacts import CANDIDATE_LIMIT, search_text
 
 NS_D, NS_C, NS_R, NS_A = (
     "DAV:",
@@ -30,7 +31,6 @@ MAX_REDIRECTS = 3
 MAX_URL = 2048
 MAX_TEXT = 256
 MAX_QUERY = 100
-MAX_LIMIT = 200
 _SAFE = "!$&'()*+,;=:@~"
 _ETAG = re.compile(r'"[\x21\x23-\x7e]*"')
 _COLOR = re.compile(r"#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?")
@@ -63,9 +63,15 @@ _KINDS = {
     ),
 }
 _CARD_PROPS = ("VERSION", "UID", "FN", "N", "ORG", "EMAIL", "TEL")
-_SEARCH_PROPS = ("FN", "ORG", "EMAIL", "TEL")
+_SEARCH_PROPS = ("FN", "N", "ORG", "EMAIL", "TEL")
 
 Resource = dict[str, Any]
+
+
+class Resources(list[Resource]):
+    """Result metadata belongs to this request, not the shared DAV client."""
+
+    truncated: bool = False
 
 
 def _fail(status: int) -> BridgeError:
@@ -281,7 +287,12 @@ class DavClient:
         raise BridgeError(502, "too_many_redirects")
 
     def _multistatus(
-        self, method: str, url: str, body: bytes, depth: str, allow_507: bool = False
+        self,
+        method: str,
+        url: str,
+        body: bytes,
+        depth: str,
+        search: Resources | None = None,
     ) -> list[tuple[str, dict[str, Any]]]:
         headers = {"Depth": depth, "Content-Type": "application/xml; charset=utf-8"}
         resp, content, final = self._request(method, url, body, headers, safe=True)
@@ -297,8 +308,9 @@ class DavClient:
             href = self._norm(r.findtext(D + "href") or "", final)
             if (st := r.findtext(D + "status")) is not None:
                 code = _status(st)
-                if allow_507 and code == 507:
+                if search is not None and code == 507:
                     if href.rstrip("/") == url.rstrip("/"):
+                        search.truncated = True
                         continue  # Collection-level search limit.
                     # iCloud can report the limit on a synthetic child href.
                     # Do not hide unrelated resource or collection failures.
@@ -310,6 +322,7 @@ class DavClient:
                         and r.find(f"{D}error/{D}number-of-matches-within-limits")
                         is not None
                     ):
+                        search.truncated = True
                         continue
                 if not 200 <= code < 300:
                     raise BridgeError(502, "partial_response")
@@ -331,13 +344,18 @@ class DavClient:
         raise BridgeError(502, "discovery_failed")
 
     def _resources(
-        self, coll: str, body: bytes, data_tag: str, allow_507: bool = False
-    ) -> list[Resource]:
-        out: list[Resource] = []
-        for href, props in self._multistatus("REPORT", coll, body, "1", allow_507):
+        self, coll: str, body: bytes, data_tag: str, limit: int | None = None
+    ) -> Resources:
+        out = Resources()
+        for href, props in self._multistatus(
+            "REPORT", coll, body, "1", out if limit is not None else None
+        ):
             if href.rstrip("/") == coll.rstrip("/"):
                 continue
             url = self._member(coll, href, 502)
+            if limit is not None and len(out) >= limit:
+                out.truncated = True
+                break
             data = props.get(data_tag)
             etag = props.get(D + "getetag")
             if data is None or not data.text or etag is None:
@@ -405,28 +423,31 @@ class DavClient:
         ).encode()
         return self._resources(coll, body, C + "calendar-data")
 
-    def search(self, collection: str, query: str, limit: int = 50) -> list[Resource]:
+    def search(self, collection: str, query: str, limit: int = 50) -> Resources:
         if self.kind != "contacts":
             raise BridgeError(400, "wrong_kind")
         coll = self._collection(collection)
         if (
             not isinstance(limit, int)
             or isinstance(limit, bool)
-            or not 1 <= limit <= MAX_LIMIT
+            or not 1 <= limit <= CANDIDATE_LIMIT
         ):
             raise BridgeError(400, "invalid_limit")
         if not isinstance(query, str):
             raise BridgeError(400, "invalid_query")
-        q = " ".join(query.split())
+        q = search_text(query)
         if not q:
-            return []
+            return Resources()
         if len(q) > MAX_QUERY or not q.isprintable():
             raise BridgeError(400, "invalid_query")
-        match = escape(q)
+        # A full substring cannot find a spaced FN. Use one name character
+        # as a necessary condition, then verify the complete name locally.
+        # Prefer the last character to avoid common family-name prefixes.
+        anchor = "@" if "@" in q else q[-1]
         wanted = "".join(f'<r:prop name="{n}"/>' for n in _CARD_PROPS)
         filters = "".join(
             f'<r:prop-filter name="{n}"><r:text-match collation="i;unicode-casemap" match-type="contains">'
-            f"{match}</r:text-match></r:prop-filter>"
+            f"{escape(anchor if n in ('FN', 'N') else q)}</r:text-match></r:prop-filter>"
             for n in _SEARCH_PROPS
         )
         body = (
@@ -435,7 +456,7 @@ class DavClient:
             f'<r:filter test="anyof">{filters}</r:filter>'
             f"<r:limit><r:nresults>{limit}</r:nresults></r:limit></r:addressbook-query>"
         ).encode()
-        return self._resources(coll, body, R + "address-data", allow_507=True)[:limit]
+        return self._resources(coll, body, R + "address-data", limit)
 
     def get(self, collection: str, href: str) -> Resource:
         url = self._member(self._collection(collection), href, 400)

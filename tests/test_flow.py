@@ -12,6 +12,7 @@ from bridge.providers import Providers
 from bridge.service import Bridge
 from bridge.store import Store
 from bridge.errors import BridgeError
+from bridge.dav import Resources
 
 
 class DAV:
@@ -36,7 +37,11 @@ class DAV:
     def query(self, col, *_):
         return [v for k, v in self.items.items() if k.startswith(col)]
 
-    search = query
+    def search(self, col, term, limit):
+        rows = self.query(col)
+        results = Resources(rows[:limit])
+        results.truncated = len(rows) > limit
+        return results
 
     def get(self, col, url):
         return self.items[url]
@@ -377,3 +382,192 @@ def test_calendar_target_required_even_with_default(env, monkeypatch):
         json={"name": "Example"},
     )
     assert r.json()["addressbook_id"] == svc.providers.defaults["contacts"]
+
+
+def test_contact_spacing_and_candidate_budget(env, monkeypatch):
+    svc, c, p, (h, _), dav, *_ = env
+    from bridge.contacts import create_contact
+
+    def add(col, i, fields):
+        href = f"https://test.invalid/{col}/{i}.vcf"
+        dav.items[href] = dict(
+            href=href, etag='"1"', data=create_contact(fields, f"u{i}")
+        )
+
+    add("one", 1, dict(name="한 하늘"))
+    add("one", 2, dict(name="박　하늘"))
+    add("two", 3, dict(name="박하늘"))
+    add("two", 4, dict(name="별명", family_name="박", given_name="하늘"))
+    add(
+        "two",
+        5,
+        dict(
+            name="회사",
+            organization="Park Co",
+            emails=[dict(label="work", address="info@example.org")],
+        ),
+    )
+
+    def search(q, limit=200):
+        return c.post(
+            "/api/v1/contacts/search", headers=h, json={"query": q, "limit": limit}
+        )
+
+    results = search("박하늘").json()
+    assert not results["truncated"]
+    cards = results["contacts"]
+    assert [r["name"] for r in cards] == ["박　하늘", "박하늘", "별명"]
+    assert len({r["id"] for r in cards}) == 3
+    for q in ("박 하늘", "박\u00a0하늘", "박\u200b하늘", "박하늘"):
+        other = rpc(c, h, "contacts_search", {"query": q}).json()["result"][
+            "structuredContent"
+        ]
+        assert cards == other["contacts"]
+    assert search("박하늘", 1).json()["contacts"] == cards[:1]
+    assert search("박하늘", 1).json()["truncated"]
+    assert len(search("park co").json()["contacts"]) == 1
+    assert not search("ParkCo").json()["contacts"]
+    assert len(search("INFO@example.org").json()["contacts"]) == 1
+    assert search("박", 201).status_code == 400
+    assert search("\u200b").status_code == 400
+    calls = []
+
+    def broad(col, q, limit):
+        calls.append(limit)
+        page = Resources([next(iter(dav.items.values()))] * min(340, limit))
+        page.truncated = 340 > limit
+        return page
+
+    monkeypatch.setattr(dav, "search", broad)
+    miss = search("없는 이름").json()
+    assert calls == [500, 160] and miss["truncated"] and not miss["contacts"]
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject", "expire"])
+def test_unbounded_create_requires_approval(env, decision):
+    svc, c, _, (h, ro), dav, _, notices = env
+    cid = c.get("/api/v1/calendars", headers=h).json()["calendars"][0]["id"]
+    url = f"/api/v1/calendars/{cid}/events"
+    event = dict(
+        title="demo",
+        start="2027-01-01",
+        end="2027-01-02",
+        all_day=True,
+        recurrence="RRULE:FREQ=WEEKLY;BYDAY=FR",
+    )
+    key = str(uuid.uuid4())
+    headers = {**h, "Idempotency-Key": key}
+    args = dict(event, calendar_id=cid, idempotency_key=key)
+    assert rpc(c, ro, "calendar_create_event", args).status_code == 403
+    preview = c.post(url, headers=headers, json=dict(event, dry_run=True)).json()
+    assert preview["approval_required"] and preview["preview"]["warning"]
+    assert (
+        rpc(c, h, "calendar_create_event", dict(args, dry_run=True)).json()["result"][
+            "structuredContent"
+        ]
+        == preview
+    )
+    assert not notices and not dav.writes
+    result = rpc(c, h, "calendar_create_event", args).json()["result"][
+        "structuredContent"
+    ]
+    rid = result["request_id"]
+    assert result["state"] == "pending"
+    again = c.post(url, headers=headers, json=event)
+    assert again.status_code == 202 and again.json()["request_id"] == rid
+    assert not dav.writes and len(notices) == 1
+    card = next(item for item in svc.inbox() if item["id"] == rid)
+    assert card["preview"]["changes"]["recurrence"] == event["recurrence"]
+    if decision == "expire":
+        with svc.store.transaction() as db:
+            db.execute(
+                "UPDATE bridge_requests SET expires_at=now()-interval '1 second' WHERE id=%s",
+                (rid,),
+            )
+    else:
+        approved = svc.decide(rid, decision, card["fingerprint"])
+        assert approved["state"] == ("done" if decision == "approve" else "rejected")
+        assert (
+            c.post(url, headers=headers, json=event).json()["state"]
+            == approved["state"]
+        )
+    with pytest.raises(BridgeError):
+        svc.decide(rid, "approve", card["fingerprint"])
+    assert dav.writes == int(decision == "approve")
+
+
+@pytest.mark.parametrize("rule", ["FREQ=WEEKLY;COUNT=3", "FREQ=DAILY;UNTIL=20270110"])
+def test_finite_creation_remains_direct(env, rule):
+    svc, c, _, (h, _), dav, _, notices = env
+    cid = c.get("/api/v1/calendars", headers=h).json()["calendars"][0]["id"]
+    url = f"/api/v1/calendars/{cid}/events"
+    event = dict(
+        title="demo",
+        start="2027-01-01",
+        end="2027-01-02",
+        all_day=True,
+        recurrence=rule,
+    )
+    headers = {**h, "Idempotency-Key": str(uuid.uuid4())}
+    assert not c.post(url, headers=headers, json=dict(event, dry_run=True)).json()[
+        "approval_required"
+    ]
+    assert c.post(url, headers=headers, json=event).status_code == 200
+    assert dav.writes == 1 and not notices
+
+
+def test_mcp_tool_annotations(env):
+    _, c, _, (h, ro), *_ = env
+    reads = {
+        "calendar_list_calendars",
+        "calendar_list_events",
+        "contacts_addressbooks",
+        "contacts_search",
+        "contacts_get",
+        "mail_accounts",
+        "mail_mailboxes",
+        "mail_search",
+        "mail_get",
+        "request_status",
+    }
+
+    def catalog(headers):
+        result = c.post(
+            "/mcp", headers=headers, json=dict(jsonrpc="2.0", method="tools/list", id=1)
+        ).json()["result"]
+        return {x["name"]: x["annotations"] for x in result["tools"]}
+
+    all_tools = catalog(h)
+    assert len(all_tools) == 17
+    for name, meta in all_tools.items():
+        assert meta == dict(
+            readOnlyHint=name in reads,
+            destructiveHint=name in {"calendar_update_event", "contacts_update"},
+            idempotentHint=name in reads or name == "mail_mark_read",
+            openWorldHint=name not in {"mail_accounts", "request_status"},
+        )
+    limited = catalog(ro)
+    assert limited and limited.keys() <= reads
+    assert all(meta == all_tools[k] for k, meta in limited.items())
+
+
+def test_adding_unbounded_rule_to_existing_event_needs_approval(env):
+    svc, c, _, (h, _), dav, _, notices = env
+    cid = c.get("/api/v1/calendars", headers=h).json()["calendars"][0]["id"]
+    url = f"/api/v1/calendars/{cid}/events"
+    event = dict(title="one", start="2027-01-01", end="2027-01-02", all_day=True)
+    row = c.post(
+        url, headers={**h, "Idempotency-Key": str(uuid.uuid4())}, json=event
+    ).json()
+    target = url + "/" + row["id"]
+    change = {"recurrence": "FREQ=WEEKLY"}
+    hdr = {**h, "If-Match": row["etag"]}
+    assert c.patch(target, headers=hdr, json=dict(change, dry_run=True)).json()[
+        "approval_required"
+    ]
+    pending = c.patch(target, headers=hdr, json=change)
+    assert pending.status_code == 202 and dav.writes == 1 and len(notices) == 1
+    rid = pending.json()["request_id"]
+    card = next(item for item in svc.inbox() if item["id"] == rid)
+    svc.decide(rid, "reject", card["fingerprint"])
+    assert dav.writes == 1

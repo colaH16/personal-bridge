@@ -17,6 +17,7 @@ from email.utils import formatdate, parsedate_to_datetime
 from html.parser import HTMLParser
 
 from bridge.errors import BridgeError
+from bridge.mail_dates import date_fields
 
 TIMEOUT = 30
 MAX_BOXES = 1000
@@ -100,8 +101,8 @@ def _mutf7(name: str) -> str:
         return name
 
 
-def _records(data) -> dict[int, tuple[list[bytes], bytes]]:
-    """Map UID -> (flags, literal) from imaplib FETCH output."""
+def _records(data) -> dict[int, tuple[list[bytes], bytes, bytes]]:
+    """Map UID -> (flags, literal, metadata) from imaplib FETCH output."""
     recs: list[list[bytes]] = []
     for item in data or []:
         if isinstance(item, tuple) and len(item) == 2:
@@ -112,7 +113,7 @@ def _records(data) -> dict[int, tuple[list[bytes], bytes]]:
     for meta, body in recs:
         if m := re.search(rb"\bUID (\d+)", meta):
             f = re.search(rb"FLAGS \(([^)]*)\)", meta)
-            out[int(m[1])] = (f[1].split() if f else [], body)
+            out[int(m[1])] = (f[1].split() if f else [], body, meta)
     return out
 
 
@@ -202,7 +203,9 @@ def _body_text(msg) -> str:
         return ""
 
 
-def _summary(uid: int, validity: int, box: str, flags: list[bytes], msg) -> dict:
+def _summary(
+    uid: int, validity: int, box: str, flags: list[bytes], msg, meta: bytes
+) -> dict:
     return {
         "uid": uid,
         "validity": validity,
@@ -210,6 +213,7 @@ def _summary(uid: int, validity: int, box: str, flags: list[bytes], msg) -> dict
         "subject": _hstr(msg, "subject"),
         "sender": _hstr(msg, "from", 320),
         "date": _date(msg),
+        **date_fields(msg, meta),
         "read": b"\\Seen" in flags,
     }
 
@@ -369,13 +373,13 @@ class MailClient:
             typ, data = imap.uid(
                 "FETCH",
                 ",".join(map(str, uids)),
-                f"(UID FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT FROM DATE)]<0.{MAX_HEADER_FETCH}>)",
+                f"(UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS (SUBJECT FROM DATE)]<0.{MAX_HEADER_FETCH}>)",
             )
             if typ != "OK":
                 raise BridgeError(502, "imap_error")
         recs = _records(data)
         return [
-            _summary(u, validity, box, recs[u][0], _parse(recs[u][1], True))
+            _summary(u, validity, box, recs[u][0], _parse(recs[u][1], True), recs[u][2])
             for u in uids
             if u in recs
         ]
@@ -387,7 +391,9 @@ class MailClient:
         with self._imap() as imap:
             self._select(imap, quoted, validity)
             typ, data = imap.uid(
-                "FETCH", str(uid), f"(UID FLAGS BODY.PEEK[]<0.{MAX_FETCH}>)"
+                "FETCH",
+                str(uid),
+                f"(UID FLAGS INTERNALDATE BODY.PEEK[]<0.{MAX_FETCH}>)",
             )
             if typ != "OK":
                 raise BridgeError(502, "imap_error")
@@ -397,7 +403,7 @@ class MailClient:
         if len(rec[1]) >= MAX_FETCH:
             raise BridgeError(413, "message_too_large")
         msg = _parse(rec[1])
-        result = _summary(uid, validity, box, rec[0], msg)
+        result = _summary(uid, validity, box, rec[0], msg, rec[2])
         result.update(
             text=_body_text(msg),
             has_attachments=_has_att(msg),

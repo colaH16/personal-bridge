@@ -25,6 +25,10 @@ Use HTTPS. Each app sends `Authorization: Bearer <token>` on every request. Keep
 
 Use JSON for request bodies. For tools, pass the path parameters as named arguments. For event creation, explicitly select a calendar ID returned by `calendar_list_calendars`. If no destination was selected, ask the caller. Missing, blank and `default` targets return `calendar_id_required` (REST 400 or MCP tool error) before creation, including previews. Contacts still accept `default` for the address book (or omit the tool argument). Never substitute another resource if a target fails.
 
+## MCP tool hints
+
+Refresh the tool catalog after upgrading. Each tool lists `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint`. Searches and status checks count as reads. Mutating tools remain writes even for a preview. Updates can replace existing data. Reads and marking a message read are flagged idempotent. The other writes still require the retry precautions below. Account and request-status lookups operate within the bridge. Other tools can contact external providers. These hints never grant access. The preview field `approval_required` describes the bridge's approval policy. Clients may ask separately.
+
 ## Safe workflow
 
 - Call a write with `dry_run: true` to inspect the plan without side effects. For creates, sends and forwards use a new random `Idempotency-Key` header per action (MCP `idempotency_key`). Reuse it with the same input on retry, including across transports. Replaying a completed request can return reduced metadata.
@@ -42,13 +46,17 @@ Example body for POST /calendars/{calendar_id}/events with an idempotency key:
 {"title":"Lunch","start":"2027-01-10T12:00:00+09:00","end":"2027-01-10T13:00:00+09:00","timezone":"Asia/Seoul","reminders":[10],"dry_run":true}
 ```
 
-Use date-only start and exclusive end for all_day. Optional fields include location, notes, recurrence (RRULE string), reminders (minutes). PATCH scope is series if no occurrence is supplied. For single or this_and_future pass the original occurrence_start from the query and the explicit scope. A blank recurrence clears the rule. Edits affecting multiple occurrences or existing invitees need approval.
+Use date-only start and exclusive end for all_day. Optional fields include location, notes, recurrence (RRULE string), reminders (minutes). PATCH scope is series if no occurrence is supplied. For single or this_and_future pass the original occurrence_start from the query and the explicit scope. A blank recurrence clears the rule. Edits affecting multiple occurrences or existing invitees need approval. Creating a series without either COUNT or UNTIL also requires approval. For example, `FREQ=WEEKLY` requires approval while `FREQ=WEEKLY;COUNT=4` does not. An unapproved request stays pending and creates no calendar item. A valid COUNT or UNTIL defines a finite series even with a distant end date. Adding a recurrence to an existing event via PATCH still requires approval.
 
 ## Contacts
+
+Name searches ignore spaces and match display names and combinations of family and given names. Displayed names remain unchanged. Different contacts can share the same name. Use their IDs to distinguish them. Search inspects up to 500 candidates across the allowed address books. The response limit is 1–200 (default 50). If `truncated` is true, there may be additional matches. Narrow the address book or search by an email address or phone number.
 
 POST /contacts/search with `{"query":"Example","limit":10}`. Use addressbook_id to restrict a search. Supply name to create. Optional fields are family_name, given_name, phones (label, number), emails (label, address), organization, title, notes and birthday. An array replaces the whole corresponding list. Use the returned contact ID, address book ID and ETag to patch.
 
 ## Personal mail
+
+Search and message detail preserve the existing `date`. Prefer `date_utc` or `date_seoul` for the sender's timestamp. `timezone_known` indicates whether the original sender offset was supplied. An explicit `-0000` still identifies a UTC instant with an unknown sender offset. Missing or invalid time zones produce null conversions. `internal_date` is the separate IMAP server timestamp with its offset when available. Never infer the sent time from the Message-ID.
 
 Use nicknames, not login addresses, to select accounts. Omit mailbox for INBOX, otherwise pass the opaque folder ID. GET messages accepts unread and limit. For free text use POST messages/search with query in the body. Never put search text or addresses in the URL.
 

@@ -103,7 +103,7 @@ define(
     "POST",
     "/calendars/{calendar_id}/events",
     "calendar:write",
-    "Create an event. Ask for a specific calendar and pass its ID from calendar_list_calendars. No default.",
+    "Create an event. Ask for a specific calendar and pass its ID from calendar_list_calendars. No default. Recurrence without COUNT or UNTIL requires web approval.",
     {**event, **key, **cal},
     {**event_options, **dry},
 )
@@ -237,12 +237,50 @@ define(
 )
 
 
+# Metadata for clients only. New tools must opt in to read-only classification.
+_READS = frozenset(
+    {
+        "calendar_list_calendars",
+        "calendar_list_events",
+        "contacts_addressbooks",
+        "contacts_search",
+        "contacts_get",
+        "mail_accounts",
+        "mail_mailboxes",
+        "mail_search",
+        "mail_get",
+        "request_status",
+    }
+)
+
+
+def _annotations(name: str) -> dict[str, bool]:
+    read = name in _READS
+    return {
+        "readOnlyHint": read,
+        # Updates may overwrite fields. Creates, sends and marking read are additive.
+        "destructiveHint": not read
+        and name
+        not in {
+            "calendar_create_event",
+            "contacts_create",
+            "mail_send",
+            "mail_forward",
+            "mail_mark_read",
+        },
+        # Deduplication records for other writes have a finite lifetime.
+        "idempotentHint": read or name == "mail_mark_read",
+        "openWorldHint": name not in {"mail_accounts", "request_status"},
+    }
+
+
 def tools(principal):
     return [
         {
             "name": op.name,
             "description": op.description,
             "inputSchema": op.model.model_json_schema(),
+            "annotations": _annotations(op.name),
         }
         for op in OPS.values()
         if principal.scopes.issuperset(op.scopes)

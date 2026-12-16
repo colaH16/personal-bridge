@@ -590,6 +590,11 @@ def _occurrence(cal, m, evs, occ, tf: bool):
 
 
 def create_event(fields: dict, uid: str) -> bytes:
+    return plan_creation(fields, uid)[0]
+
+
+def plan_creation(fields: dict, uid: str) -> tuple[bytes, bool]:
+    """Serialize the event and classify its validated VEVENT rule, not VTIMEZONE rules."""
     _check_fields(fields, FIELDS - {"scope", "occurrence_start"})
     if not isinstance(uid, str) or not UID_RE.fullmatch(uid):
         raise BridgeError(400, "invalid_uid")
@@ -606,7 +611,8 @@ def create_event(fields: dict, uid: str) -> bytes:
     cal.add("PRODID", "-//bridge//calendar//EN")
     cal.add("VERSION", "2.0")
     cal.add_component(ev)
-    return _finish(cal)
+    unbounded = any("COUNT" not in rule and "UNTIL" not in rule for rule in _rules(ev))
+    return _finish(cal), unbounded
 
 
 def update_event(data: bytes, fields: dict) -> bytes:

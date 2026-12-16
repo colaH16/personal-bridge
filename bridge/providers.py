@@ -109,7 +109,8 @@ class Providers:
             r = dav.get(col["href"], self.unpack(kind, col, args["id"]))
             return {**contacts.read_contact(r["data"]), **self.fields(kind, col, r)}
         limit = args.get("limit", 50)
-        if not 1 <= limit <= 200 or not args["query"].strip():
+        query = contacts.search_text(args["query"])
+        if not 1 <= limit <= 200 or not query:
             raise BridgeError(400, "invalid_search")
         cols = (
             [self.target(p, kind, args["addressbook_id"])]
@@ -117,14 +118,23 @@ class Providers:
             else self.collections(p, kind)
         )
         matches = []
+        remaining = contacts.CANDIDATE_LIMIT
+        truncated = False
         for col in cols:
-            for r in dav.search(col["href"], args["query"], limit):
-                matches.append(
-                    {**contacts.read_contact(r["data"]), **self.fields(kind, col, r)}
-                )
-                if len(matches) >= limit:
-                    return {"contacts": matches}
-        return {"contacts": matches}
+            if not remaining or len(matches) == limit:
+                truncated = True
+                break
+            candidates = dav.search(col["href"], query, remaining)
+            truncated |= candidates.truncated
+            remaining -= len(candidates)
+            for r in candidates:
+                card = contacts.read_contact(r["data"])
+                if not contacts.matches(card, query):
+                    continue
+                if len(matches) == limit:
+                    return {"contacts": matches, "truncated": True}
+                matches.append({**card, **self.fields(kind, col, r)})
+        return {"contacts": matches, "truncated": truncated}
 
     def plan_dav(self, p, op, args, uid):
         args = args.copy()
@@ -142,7 +152,12 @@ class Providers:
         approval = False
         if creating:
             url = href.rstrip("/") + "/" + uid + (".ics" if cal else ".vcf")
-            data = (events.create_event if cal else contacts.create_contact)(args, uid)
+            if cal:
+                data, approval = events.plan_creation(args, uid)
+                if approval:
+                    preview["warning"] = "종료일이나 횟수 제한이 없는 반복 일정입니다."
+            else:
+                data = contacts.create_contact(args, uid)
         else:
             url = self.unpack(kind, col, args.pop("id"))
             if not args.keys() - {"scope", "occurrence_start"}:

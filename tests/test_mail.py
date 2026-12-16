@@ -250,3 +250,71 @@ def test_missing_uid_store(env):
     with pytest.raises(BridgeError) as exc:
         MailClient(CFG).mark_read("INBOX", 7, 3)
     assert exc.value.status == 404
+
+
+@pytest.mark.parametrize(
+    "zone,utc,seoul,known",
+    [
+        ("+0000", "2026-12-16T06:12:49Z", "2026-12-16T15:12:49+09:00", True),
+        ("-0000", "2026-12-16T06:12:49Z", "2026-12-16T15:12:49+09:00", False),
+        ("+0900 (KST)", "2026-12-15T21:12:49Z", "2026-12-16T06:12:49+09:00", True),
+        ("\r\n -0500", "2026-12-16T11:12:49Z", "2026-12-16T20:12:49+09:00", True),
+        ("", None, None, False),
+        ("XYZ", None, None, False),
+        ("(+0300)", None, None, False),
+        ("+1260", None, None, False),
+        ("+0300\r\nDate: x", None, None, False),
+    ],
+)
+def test_dates_in_list_and_detail(env, zone, utc, seoul, known):
+    raw = f"Date: Wed, 16 Dec 2026 06:12:49 {zone}\r\n\r\nBody".encode()
+    env.uid = {
+        "SEARCH": ("OK", [b"3"]),
+        "FETCH": (
+            "OK",
+            [
+                (b"1 (UID 3 FLAGS () BODY[] {99}", raw),
+                b' INTERNALDATE " 7-Jan-2027 19:30:10 -0800")',
+            ],
+        ),
+    }
+    client = MailClient(CFG)
+    listed = client.search("INBOX")[0]
+    detail = client.get("INBOX", 7, 3)
+    for row in (listed, detail):
+        assert row["date"] == mail._date(mail._parse(raw))
+        assert row["date_utc"] == utc and row["date_seoul"] == seoul
+        assert row["timezone_known"] is known
+        assert row["internal_date"] == "2027-01-07T19:30:10-08:00"
+        assert not row["read"]
+    assert all(
+        "BODY.PEEK" in cmd[2] and "INTERNALDATE" in cmd[2] for cmd in cmds(env, "FETCH")
+    )
+
+
+def test_missing_dates_never_inferred_from_id(env):
+    data = b"Message-ID: <20261216151249@example.org>\r\n\r\nno date"
+    env.uid = {
+        "FETCH": (
+            "OK",
+            [(b'1 (UID 3 FLAGS () INTERNALDATE "invalid" BODY[] {99}', data), b")"],
+        )
+    }
+    row = MailClient(CFG).get("INBOX", 7, 3)
+    assert (
+        row["date"]
+        is row["date_utc"]
+        is row["date_seoul"]
+        is row["internal_date"]
+        is None
+    )
+    assert not row["timezone_known"]
+
+
+def test_rfc_date_without_space_after_weekday():
+    stamp = mail.date_fields(
+        mail._parse(b"Date: Wed,16 Dec 2026 06:12:49 +0000\r\n\r\n"),
+        b'1 (UID 5 INTERNALDATE "16-Dec-2026 06:13:10 -0000")',
+    )
+    assert stamp["date_utc"] == "2026-12-16T06:12:49Z"
+    assert stamp["internal_date"] == "2026-12-16T06:13:10-00:00"
