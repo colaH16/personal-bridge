@@ -1,0 +1,8 @@
+*
+!Dockerfile
+!requirements.txt
+!bridge/
+!bridge/*.py
+!bridge/schema.sql
+**/__pycache__/
+**/*.pyc

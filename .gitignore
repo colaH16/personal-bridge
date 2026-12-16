@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+.env*
+*.pem
+*.key
+secrets.*
+*.local.*
+*.log
+config.json
+# Private design discussions belong outside a public checkout.
+docs/sdd/
+AGENTS.md
+CLAUDE.md

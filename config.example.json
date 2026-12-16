@@ -1,0 +1,60 @@
+{
+  "secret": "REPLACE_WITH_DISTINCT_RANDOM_BASE64_KEY",
+  "discord_webhook": "https://discord.com/api/webhooks/REPLACE_ID/REPLACE_TOKEN",
+  "admin": {
+    "issuer": "https://your-team.cloudflareaccess.com",
+    "audience": "REPLACE_WITH_APPLICATION_AUD",
+    "approver": "approver@example.invalid",
+    "admin_url": "https://approvals.example.invalid"
+  },
+  "clients": {
+    "reader-app": {
+      "token": "REPLACE_WITH_32_RANDOM_BYTES_BASE64URL",
+      "expires_at": "2030-01-01T00:00:00Z",
+      "scopes": [
+        "calendar:read",
+        "contacts:read",
+        "mail:read"
+      ],
+      "calendar": [
+        "*"
+      ],
+      "contacts": [
+        "*"
+      ],
+      "mail": [
+        "inbox"
+      ]
+    },
+    "assistant-app": {
+      "token": "REPLACE_WITH_ANOTHER_RANDOM_TOKEN",
+      "expires_at": "2030-01-01T00:00:00Z",
+      "scopes": [
+        "mail:read",
+        "mail:mark-read",
+        "mail:send"
+      ],
+      "mail": [
+        "inbox"
+      ]
+    }
+  },
+  "defaults": {},
+  "mail": {
+    "inbox": {
+      "imap_host": "imap.mail.me.com",
+      "imap_port": 993,
+      "imap_user": "REPLACE",
+      "imap_password": "REPLACE",
+      "smtp_host": "smtp.mail.me.com",
+      "smtp_port": 587,
+      "smtp_tls": "starttls",
+      "smtp_user": "sender@example.invalid",
+      "smtp_password": "REPLACE",
+      "from_address": "sender@example.invalid",
+      "from_name": "Example",
+      "sent_mailbox": "Sent",
+      "save_sent": false
+    }
+  }
+}
