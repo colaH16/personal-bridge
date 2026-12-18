@@ -12,6 +12,7 @@ secrets.*
 *.log
 config.json
 # Private design discussions belong outside a public checkout.
-docs/sdd/
+docs/sdd
 AGENTS.md
 CLAUDE.md
+Muse-연결안내.md
